@@ -22,9 +22,7 @@ class JobInvocationEntity(BaseEntity):
         """Run specific job"""
         view = self.navigate_to(self, 'Run')
         view.fill(values)
-        view.submit.expander.click()
-        self.browser.wait_for_element(view.submit.submit, exception=False)
-        view.submit.click()
+        view.submit.click()  # PF5 wizard: submit.click() handles everything
 
     def search(self, value):
         """Search for specific job invocation"""
@@ -40,6 +38,7 @@ class JobInvocationEntity(BaseEntity):
         """Check job invocation state from table view"""
         view = self.navigate_to(self, 'All')
         view.search(f'host = {host_name}')
+
         wait_for(
             lambda: view.table.row(description=entity_name)['Status'].read() == expected_state,
             timeout=300,
@@ -71,6 +70,10 @@ class JobInvocationEntity(BaseEntity):
         time.sleep(3)
         view = JobInvocationCreateView(self.browser)
         time.sleep(3)
+        if view.next_button.is_displayed and view.next_button.is_enabled:
+            view.next_button.click()
+            self.browser.plugin.ensure_page_safe()
+            time.sleep(3)
         return view.target_hosts_and_inputs.read()
 
     def read_hostgroups(self):

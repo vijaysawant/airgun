@@ -16,7 +16,7 @@ from widgetastic_patternfly4.navigation import Navigation
 from widgetastic_patternfly5 import Dropdown as PF5Dropdown
 from widgetastic_patternfly5.ouia import (
     Dropdown as PF5OUIADropdown,
-    PatternflyTable,
+    PatternflyTable as PF5OUIAPatternflyTable,
     Select as PF5OUIASelect,
 )
 
@@ -28,8 +28,8 @@ from airgun.widgets import (
     GenericRemovableWidgetItem,
     ItemsList,
     LCESelector,
-    Pf4ConfirmationDialog,
     PF4Search,
+    Pf5ConfirmationDialog as ConfirmationDialog,
     PF5LCECheckSelector,
     PF5LCESelector,
     PF5NavSearch,
@@ -51,7 +51,7 @@ class BaseLoggedInView(View):
     taxonomies = ContextSelector()
     flash = SatFlashMessages()
     validations = ValidationErrors()
-    dialog = Pf4ConfirmationDialog()
+    dialog = ConfirmationDialog()
     logout = Text("//a[@href='/users/logout']")
     current_user = PF5OUIADropdown('user-info-dropdown')
     account_menu = PF5OUIADropdown('user-info-dropdown')
@@ -481,7 +481,7 @@ class NewAddRemoveResourcesView(View):
     status = PF5OUIASelect(component_id='select Status')
     remove_button = PF5OUIADropdown(component_id='repositoies-bulk-actions')
     add_button = Button(locator='.//button[@data-ouia-component-id="add-repositories"]')
-    table = PatternflyTable(
+    table = PF5OUIAPatternflyTable(
         component_id='content-view-repositories-table',
         column_widgets={
             0: Checkbox(locator='.//input[@type="checkbox"]'),
@@ -505,6 +505,9 @@ class NewAddRemoveResourcesView(View):
 
     def add(self, value):
         """Associate specific resource"""
+        self.browser.wait_for_element(
+            self.table, exception=False, ensure_page_safe=True, timeout=10
+        )
         self.select_status('Not added')
         self.search(value)
         value = self.table.rows()
@@ -531,9 +534,12 @@ class NewAddRemoveResourcesView(View):
         self.browser.wait_for_element(
             self.table, exception=False, ensure_page_safe=True, timeout=10
         )
-        self.browser.plugin.ensure_page_safe(timeout='60s')
+        self.browser.plugin.ensure_page_safe(timeout=60)
         self.table.wait_displayed()
         self.select_status('All')
+        self.browser.wait_for_element(
+            self.table, exception=False, ensure_page_safe=True, timeout=10
+        )
         return self.table.read()
 
 
@@ -569,7 +575,7 @@ class TemplateEditor(View):
     """
 
     ROOT = ".//div[@id='editor-container']"
-    rendering_options = ItemsList(".//div[contains(@class,'navbar-editor')]/ul")
+    rendering_options = ItemsList(".//div[@data-ouia-component-id='editor-navbar-tabs']/ul")
     import_template = Button(id='import-btn')
     fullscreen = Text(locator=".//button[@id='fullscreen-btn']")
     fullscreen_close = Text(
@@ -668,10 +674,11 @@ class SearchableViewMixinPF4(SearchableViewMixin):
         if not self.is_searchable():
             return None
         self.searchbox.search(query)
-        self.browser.plugin.ensure_page_safe(timeout='60s')
+        self.browser.plugin.ensure_page_safe(timeout=60)
         if hasattr(self, 'title'):
             self.title.click()
-        self.table.wait_displayed()
+        if not self.browser.wait_for_element(self.table, exception=False, timeout=10):
+            return []
         return self.table.read()
 
 
@@ -765,3 +772,18 @@ class WizardStepView(View):
         """Expand the selected wizard step"""
         View.__init__(self, parent, logger=logger)
         self.expander.click()
+
+
+class PF5WizardStepView(View):
+    """PF5 Wizard step - doesn't use expanders, uses wizard navigation instead.
+
+    The PF5 wizard pattern navigates between steps using Next/Back buttons
+    in the footer, not by clicking expander buttons. Steps are already visible
+    when you're on that step.
+    """
+
+    def __init__(self, parent, logger=None):
+        """Initialize PF5 wizard step without clicking expander."""
+        View.__init__(self, parent, logger=logger)
+        # PF5 wizards don't have expanders - steps are navigated via Next/Back buttons
+        # The step is already visible when active

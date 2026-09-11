@@ -171,7 +171,10 @@ from datetime import datetime
 
 # Third-party
 from widgetastic.widget import Text, TextInput, View
-from widgetastic_patternfly5 import Button, Table
+from widgetastic_patternfly5 import (
+    Button as PF5Button
+    Table as PF5Table
+    )
 
 # Airgun
 from airgun.entities.base import BaseEntity
@@ -241,6 +244,8 @@ class MyTabsListView(View):
 
 ### Pattern 4: Wait for UI Stability
 
+The timeout parameter is in seconds as an integer, not a string.
+
 ```python
 from wait_for import wait_for
 
@@ -259,7 +264,7 @@ def my_action(self):
     )
     
     # Use browser plugin for page safety
-    self.browser.plugin.ensure_page_safe(timeout='10s')
+    self.browser.plugin.ensure_page_safe(timeout=10)
 ```
 
 ---

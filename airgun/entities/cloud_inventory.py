@@ -5,7 +5,7 @@ from widgetastic.exceptions import NoSuchElementException
 
 from airgun.entities.base import BaseEntity
 from airgun.navigation import NavigateStepWithWait as NavigateStep, navigator
-from airgun.views.cloud_inventory import CloudInventoryListView
+from airgun.views.cloud_inventory import CloudInventoryListView, IopCloudInventoryListView
 
 
 class CloudInventoryEntity(BaseEntity):
@@ -29,7 +29,7 @@ class CloudInventoryEntity(BaseEntity):
     def get_displayed_settings_options(self):
         """Get displayed settings options on Red Hat Inventory page"""
         view = self.navigate_to(self, 'All')
-        self.browser.plugin.ensure_page_safe(timeout='5s')
+        self.browser.plugin.ensure_page_safe(timeout=5)
         view.wait_displayed()
         result = {
             'auto_update': view.auto_update.is_displayed,
@@ -43,19 +43,9 @@ class CloudInventoryEntity(BaseEntity):
     def get_displayed_buttons(self):
         """Get displayed buttons on Red Hat Inventory page"""
         view = self.navigate_to(self, 'All')
-        self.browser.plugin.ensure_page_safe(timeout='5s')
+        self.browser.plugin.ensure_page_safe(timeout=5)
         view.wait_displayed()
         result = {
-            'cloud_connector': view.cloud_connector.is_displayed,
-            'cloud_connector_text': (
-                view.cloud_connector.read() if view.cloud_connector.is_displayed else None
-            ),
-            'reconfigure_cloud_connector': view.reconfigure_cloud_connector.is_displayed,
-            'reconfigure_cloud_connector_text': (
-                view.reconfigure_cloud_connector.read()
-                if view.reconfigure_cloud_connector.is_displayed
-                else None
-            ),
             'sync_status': view.sync_status.is_displayed,
             'sync_status_text': view.sync_status.read() if view.sync_status.is_displayed else None,
             'generate_and_upload': view.inventory_list.generate_and_upload.is_displayed,
@@ -70,24 +60,13 @@ class CloudInventoryEntity(BaseEntity):
     def get_displayed_descriptions(self):
         """Get displayed descriptions on Red Hat Inventory page"""
         view = self.navigate_to(self, 'All')
-        self.browser.plugin.ensure_page_safe(timeout='5s')
+        self.browser.plugin.ensure_page_safe(timeout=5)
         view.wait_displayed()
         result = {
             'auto_upload_desc': view.auto_upload_desc.is_displayed,
             'manual_upload_desc': view.manual_upload_desc.is_displayed,
         }
         return result
-
-    def configure_cloud_connector(self):
-        """Configure Cloud Connector"""
-        view = self.navigate_to(self, 'All')
-        view.cloud_connector.click()
-        view.dialog.confirm_dialog.click()
-
-    def is_cloud_connector_configured(self):
-        """Check if Cloud Connector is configured"""
-        view = self.navigate_to(self, 'All')
-        return view.reconfigure_cloud_connector.is_displayed
 
     def sync_inventory_status(self):
         """Sync Inventory status"""
@@ -160,3 +139,23 @@ class ShowCloudInventoryListView(NavigateStep):
 
     def step(self, *args, **kwargs):
         self.view.menu.select('Red Hat Lightspeed', 'Inventory Upload')
+
+
+class IopCloudInventoryEntity(CloudInventoryEntity):
+    def read(self, entity_name=None):
+        """Read Inventory Upload page but skip elements not present in IoP scenario"""
+        view = self.navigate_to(self, 'All')
+        result = view.read()
+        view.inventory_list.toggle(entity_name)
+        result.update(view.inventory_list.read())
+        return result
+
+
+@navigator.register(IopCloudInventoryEntity, 'All')
+class ShowIopCloudInventoryListView(ShowCloudInventoryListView):
+    """Navigate to Inventory Upload page when IoP is enabled on Satellite"""
+
+    VIEW = IopCloudInventoryListView
+
+    def step(self, *args, **kwargs):
+        self.view.menu.select('Administer', 'Inventory Upload')

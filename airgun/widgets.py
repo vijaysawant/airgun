@@ -1,6 +1,8 @@
+import json
 import time
 
 from cached_property import cached_property
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.keys import Keys
 from wait_for import wait_for
 from widgetastic.exceptions import NoSuchElementException, WidgetOperationFailed
@@ -33,20 +35,21 @@ from widgetastic_patternfly4.ouia import (
 from widgetastic_patternfly4.table import BaseExpandableTable, BasePatternflyTable
 from widgetastic_patternfly5 import (
     Button as PF5Button,
+    Dropdown as PF5Dropdown,
     ExpandableSection as PF5ExpandableSection,
-    FormSelect,
+    FormSelect as PF5FormSelect,
     Progress as PF5Progress,
-    RowNotExpandable,
+    RowNotExpandable as PF5RowNotExpandable,
 )
 from widgetastic_patternfly5.components.table import (
-    PatternflyTable,
-    PatternflyTableRow,
+    PatternflyTable as PF5PatternflyTable,
+    PatternflyTableRow as PF5PatternflyTableRow,
 )
 from widgetastic_patternfly5.ouia import (
-    BaseSelect as PF5BaseSelect,
+    BaseSelect as PF5OUIABaseSelect,
     Button as PF5OUIAButton,
     Dropdown as PF5OUIADropdown,
-    Menu as PF5Menu,
+    Menu as PF5OUIAMenu,
     OUIAGenericWidget,
 )
 
@@ -865,6 +868,43 @@ class Pf4ActionsDropdown(ActionsDropdown):
         self.browser.element(self.ITEM_LOCATOR.format(item), parent=self).click()
 
 
+class PF5ActionsDropdown(PF5Dropdown):
+    """PF5 version of actions dropdown for kebab menus and action dropdowns.
+
+    Wraps widgetastic_patternfly5 Dropdown and implements fill() method
+    for compatibility with navigation code that expects fill().
+
+    Example html representation::
+
+        <div class="pf-v5-c-dropdown" data-ouia-component-id="legacy-ui-kebab">
+          <button class="pf-v5-c-menu-toggle">
+            <span class="pf-v5-c-menu-toggle__icon">...</span>
+          </button>
+          <ul class="pf-v5-c-menu__list">
+            <li role="menuitem"><a>Schedule Remote Job</a></li>
+            <li role="menuitem"><a>Change Environment</a></li>
+          </ul>
+        </div>
+
+    """
+
+    def fill(self, item):
+        """Selects an item from the dropdown.
+
+        Args:
+            item: The text of the menu item to select
+
+        Returns:
+            bool: True if the item was selected, False if it was already selected
+        """
+        if not self.is_displayed:
+            raise ValueError('Dropdown is not displayed')
+
+        # For actions dropdown, we always need to select the item
+        self.item_select(item)
+        return True
+
+
 class ActionDropdownWithCheckbox(ActionsDropdown):
     """Custom drop down which contains the checkbox inside in drop down."""
 
@@ -958,7 +998,7 @@ class PF4Search(Search):
             self.search_button.click()
 
 
-class PF5NavSearchMenu(PF5Menu, OUIAGenericWidget):
+class PF5NavSearchMenu(PF5OUIAMenu, OUIAGenericWidget):
     """PF5 vertical navigation dropdown menu with search results."""
 
     @property
@@ -1079,7 +1119,7 @@ class SatFlashMessages(FlashMessages):
 
     Example html representation::
 
-        <ul class="pf-v5-c-alert-group pf-m-toast"><li>
+        <ul class="pf-v5-c-alert-group foreman-toast-group pf-m-toast"><li>
         <div class="pf-v5-c-alert pf-m-success foreman-toast" aria-label="Success Alert"
             data-ouia-component-type="PF4/Alert" data-ouia-safe="true"
             data-ouia-component-id="OUIA-Generated-Alert-success-1">
@@ -1087,11 +1127,11 @@ class SatFlashMessages(FlashMessages):
 
     Locator example::
 
-        //ul[@class=pf-v5-c-alert-group pf-m-toast"]/li/div[contains(@class, pf-v5-c-alert")]
+        //ul[contains(@class, "pf-v5-c-alert-group") and contains(@class, "pf-m-toast")]/li/div[contains(@class, "pf-v5-c-alert")]
 
     """
 
-    ROOT = '//ul[@class="pf-v5-c-alert-group pf-m-toast"]'
+    ROOT = '//ul[contains(@class, "pf-v5-c-alert-group") and contains(@class, "pf-m-toast")]'
     MSG_LOCATOR = f'{ROOT}//div[contains(@class, "foreman-toast")]'
     msg_class = SatFlashMessage
 
@@ -1138,7 +1178,7 @@ class ValidationErrors(Widget):
         not.
         """
         time.sleep(
-            1
+            0.5
         )  # ensure_page_safe doesn't help here and there's nothing to wait_for because the error won't always be there
         return self.browser.elements(self.ERROR_ELEMENTS) != []
 
@@ -2528,6 +2568,35 @@ class PieChart(GenericLocatorWidget):
         return {self.chart_title_text.read(): self.chart_title_value.read()}
 
 
+class BarChart(GenericLocatorWidget):
+    """PF5 BarChart widget (PatternFly 5 / Victory charts).
+
+    Reads chart data from the data-props JSON attribute on the backing
+    foreman-react-component element. Waits for the SVG to render before
+    reading, which handles AJAX-loaded dashboard widgets.
+
+    Returns a dict mapping bar labels to their numeric values, e.g.
+    {'passed': 45, 'failed': 3, 'othered': 2}.
+    """
+
+    CHART_SVG = ".//*[name()='svg'][@role='img']"
+    REACT_COMPONENT = ".//foreman-react-component[@name='BarChart']"
+
+    @property
+    def is_displayed(self):
+        self.browser.plugin.ensure_page_safe()
+        return (
+            self.browser.wait_for_element(self.CHART_SVG, parent=self, exception=False) is not None
+        )
+
+    def read(self):
+        self.browser.plugin.ensure_page_safe()
+        self.browser.wait_for_element(self.CHART_SVG, parent=self, timeout=30)
+        component = self.browser.element(self.REACT_COMPONENT, parent=self)
+        props = json.loads(component.get_attribute('data-props'))
+        return {str(item[0]): item[1] for item in props.get('data', [])}
+
+
 class RemovableWidgetsItemsListView(View):
     """A host for widgets list. Items that can be added or removed, mainly used in profile for
     network interfaces, storage and job template.
@@ -2774,7 +2843,7 @@ class FieldWithEditButton(Widget):
     ROOT = '//td[2]'
     text_input = TextInput(locator=".//input[@data-ouia-component-type='PF5/TextInput']")
     text_area = TextInput(locator='.//textarea')
-    drop_down = FormSelect(locator=".//select[@data-ouia-component-type='PF5/FormSelect']")
+    drop_down = PF5FormSelect(locator=".//select[@data-ouia-component-type='PF5/FormSelect']")
     edit_button = PF5Button(locator=".//button[contains(@data-ouia-component-id, 'edit-row')]")
     confirm_button = PF5OUIAButton('submit-edit-btn')
     cancel_button = PF5OUIAButton('cancel-edit-btn')
@@ -2788,6 +2857,37 @@ class FieldWithEditButton(Widget):
                 widget.fill(item)
                 break
         self.confirm_button.click()
+        self._wait_for_validation()
+
+    def _wait_for_validation(self):
+        """Wait until the value submitted with the confirm button is validated.
+
+        While validating, the confirm button stays disabled. It is removed from
+        the DOM on success (the edit button reappears) or re-enabled together
+        with an error message on failure. Waiting for that state to settle
+        ensures a following validation check sees the final state.
+        """
+
+        def _validation_finished():
+            elements = self.browser.elements(self.confirm_button.__locator__())
+            if not elements:
+                # Button removed from the DOM -> value accepted.
+                return True
+            # Button still present -> validation finished only once it is
+            # re-enabled (which happens together with the error message).
+            try:
+                classes = self.browser.classes(elements[0])
+                disabled = (
+                    'pf-m-disabled' in classes
+                    or 'pf-m-aria-disabled' in classes
+                    or self.browser.get_attribute('disabled', elements[0]) is not None
+                )
+            except (NoSuchElementException, StaleElementReferenceException):
+                # Button removed while being inspected -> value accepted.
+                return True
+            return not disabled
+
+        wait_for(_validation_finished, timeout=5, delay=0.5)
 
     def read(self):
         return self.text.read()
@@ -2850,7 +2950,7 @@ class Accordion(View, ClickableMixin):
         self.browser.click(self.ITEM.format(value))
 
 
-class BaseMultiSelect(PF5BaseSelect, PF5OUIADropdown):
+class BaseMultiSelect(PF5OUIABaseSelect, PF5OUIADropdown):
     """Represents the Patternfly Multi Select.
 
     https://www.patternfly.org/v4/documentation/react/components/select#multiple
@@ -3062,7 +3162,7 @@ class PF5DataList(Widget):
         return dict(zip(items, values))
 
 
-class CompoundExpandableTableRow(PatternflyTableRow):
+class CompoundExpandableTableRow(PF5PatternflyTableRow):
     """Extends PatternflyTableRow with some functionality from ExpandableTableRow"""
 
     EXPANDABLE_CONTENT = './tr[contains(@class, "child-manifest-row")'
@@ -3074,7 +3174,7 @@ class CompoundExpandableTableRow(PatternflyTableRow):
 
     def _check_expandable(self):
         if not self.is_expandable:
-            raise RowNotExpandable(self)
+            raise PF5RowNotExpandable(self)
 
     @property
     def is_expanded(self):
@@ -3104,7 +3204,7 @@ class CompoundExpandableTableRow(PatternflyTableRow):
         return result
 
 
-class CompoundExpandableTable(PatternflyTable):
+class CompoundExpandableTable(PF5PatternflyTable):
     """PatternFly table with inline expandable child rows.
 
     This handles tables where each row group is in its own <tbody>,
@@ -3258,3 +3358,71 @@ class PF5SpacedListItem(Widget):
     def read(self):
         """Return the text content of the ``<dd>`` element."""
         return self.browser.text(self).strip()
+
+
+class PF5EditableSpacedListItem(PF5SpacedListItem):
+    """An editable field in a PF5 description list with inline editing.
+
+    Extends PF5SpacedListItem to support editing via an edit button, text input, and submit button.
+
+    Usage::
+
+        name = PF5EditableSpacedListItem(label='Name')
+    """
+
+    def fill(self, value):
+        """Edit the field value.
+
+        Args:
+            value: The new value to set
+
+        Returns:
+            bool: True if the value was changed, False otherwise
+        """
+        current_value = self.read()
+        if current_value == value:
+            return False
+
+        # Click the edit button for this field
+        # The edit button has OUIA component-id like 'edit-button-name' where 'name' is the lowercase label
+        edit_button_id = f'edit-button-{self.label.lower()}'
+        edit_button = PF5OUIAButton(self, component_id=edit_button_id)
+        edit_button.click()
+
+        # Wait for the text input to appear and fill it
+        # The input field has an OUIA component-id, but it's auto-generated
+        # We'll locate it by being within the same dd element
+        text_input_locator = './/input[@type="text"]'
+        text_input = TextInput(self, locator=text_input_locator)
+        text_input.fill(value)
+
+        # Click the submit button
+        submit_button_id = f'submit-button-{self.label.lower()}'
+        submit_button = PF5OUIAButton(self, component_id=submit_button_id)
+        submit_button.click()
+
+        # Wait for edit mode to close (edit button reappears)
+        wait_for(
+            lambda: edit_button.is_displayed,
+            timeout=10,
+            delay=0.5,
+        )
+
+        return True
+
+
+class ControllerTypeSelect(GenericLocatorWidget):
+    ITEM = './/ul//span/span[normalize-space(.)="{}"]'
+    ITEMS = './/span[contains(@class, "pf-v5-c-menu__item-main")]/span'
+
+    def fill(self, value):
+        """Fill sub widgets with the supplied values"""
+        self.click()
+        items = [self.browser.text(el) for el in self.browser.elements(self.ITEMS, parent=self)]
+        if value in items:
+            self.browser.element(self.ITEM.format(value), parent=self).click()
+
+    def read(self):
+        """Return drop-down selected item value"""
+        value = self.browser.text(self.browser.element(self))
+        return value

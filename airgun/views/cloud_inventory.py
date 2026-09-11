@@ -3,19 +3,21 @@ from widgetastic.utils import ParametrizedLocator
 from widgetastic.widget import Text, View
 from widgetastic_patternfly import Tab
 from widgetastic_patternfly4.switch import Switch
-from widgetastic_patternfly5 import Button as PF5Button, Menu
+from widgetastic_patternfly5 import Button as PF5Button, Menu as PF5Menu
 from widgetastic_patternfly5.ouia import Text as PF5OUIAText
 
 from airgun.exceptions import ReadOnlyWidgetError
 from airgun.views.common import BaseLoggedInView
-from airgun.widgets import Accordion, Pf5ConfirmationDialog
+from airgun.widgets import Accordion
 
 
-class DataCollectionMenu(Menu):
+class DataCollectionMenu(PF5Menu):
     """ """
 
     IS_ALWAYS_OPEN = False
-    BUTTON_LOCATOR = ".//button[contains(@class, '-c-menu-toggle')]"
+    BUTTON_LOCATOR = (
+        ".//button[contains(@class, '-c-menu-toggle') and contains(@class, 'pf-m-full-width')]"
+    )
     ROOT = f'{BUTTON_LOCATOR}/..'
 
 
@@ -109,11 +111,6 @@ class CloudInventoryListView(BaseLoggedInView):
 
     auto_upload_desc = PF5OUIAText('text-enable-report')
     manual_upload_desc = PF5OUIAText('text-restart-button')
-    dialog = Pf5ConfirmationDialog()
-    cloud_connector = PF5Button(locator='//button[normalize-space(.)="Configure cloud connector"]')
-    reconfigure_cloud_connector = PF5Button(
-        locator='//button[normalize-space(.)="Reconfigure cloud connector"]'
-    )
     sync_status = PF5Button(locator='//button[normalize-space(.)="Sync all inventory status"]')
     inventory_list = View.nested(InventoryItemsView)
 
@@ -133,3 +130,26 @@ class CloudInventoryListView(BaseLoggedInView):
             final_dict['auto_update'] = self.auto_update.read()
 
         return final_dict
+
+
+class IopInventoryItemsView(InventoryItemsView):
+    """Item related to one organization on Red Hat Lightspeed Inventory Upload page
+    with IoP enabled on Satellite."""
+
+    def read(self):
+        """Read current state of view, skipping elements not present with IoP enabled."""
+        result = {
+            'report_saved_to': self.report_saved_to.read(),
+            'task_status': self.task_status.read(),
+        }
+        return result
+
+
+class IopCloudInventoryListView(CloudInventoryListView):
+    """Main Red Hat Lightspeed Inventory Upload view with IoP enabled on Satellite."""
+
+    inventory_list = View.nested(IopInventoryItemsView)
+
+    def read(self):
+        """Read current state of view, skipping elements not present with IoP enabled."""
+        return {'title': self.title.text}

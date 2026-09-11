@@ -8,6 +8,7 @@ from widgetastic.widget import (
     View,
 )
 from widgetastic_patternfly import BreadCrumb, Button
+from widgetastic_patternfly5.ouia import Button as PF5OUIAButton
 
 from airgun.exceptions import ReadOnlyWidgetError
 from airgun.views.common import (
@@ -16,6 +17,7 @@ from airgun.views.common import (
     SatTab,
     SearchableViewMixinPF4,
 )
+from airgun.views.host_new import ManageColumnsView
 from airgun.widgets import (
     ConfirmationDialog,
     ItemsListReadOnly,
@@ -39,6 +41,12 @@ class SatSubscriptionsViewTable(SatTable):
     component instead of a table, so we need to check if the table exists first.
     """
 
+    NO_RESULTS_MESSAGE = 'No Results No subscriptions match your search criteria.'
+    # Override tbody_row to only match actual data rows, not empty state rows
+    tbody_row = Text(
+        './/tbody/tr[starts-with(@data-ouia-component-id, "subscriptions-table-row-")]'
+    )
+
     @property
     def is_displayed(self):
         """Check if the table element exists on the page."""
@@ -50,10 +58,17 @@ class SatSubscriptionsViewTable(SatTable):
 
     @property
     def has_rows(self):
-        return (
-            self.is_displayed
-            and self.tbody_row.read() != 'No subscriptions match your search criteria.'
-        )
+        """True when the table has real subscription rows (not the no-match message)."""
+        if not self.is_displayed or not self.tbody_row.is_displayed:
+            return False
+        return self.tbody_row.read() != self.NO_RESULTS_MESSAGE
+
+    @property
+    def search_settled(self):
+        """True when AJAX search finished: real rows are present."""
+        if not self.is_displayed or not self.tbody_row.is_displayed:
+            return False
+        return bool(self.tbody_row.read())
 
 
 class ProductContentItemsList(GenericLocatorWidget):
@@ -81,89 +96,89 @@ class ProductContentItemsList(GenericLocatorWidget):
         raise ReadOnlyWidgetError('Widget is read only, fill is prohibited')
 
 
-class SubscriptionColumnsFilter(GenericLocatorWidget):
-    """This is the list of interaction items for when opening up the selectable customizable
-    checkboxes"""
+class SubscriptionManageColumnsView(ManageColumnsView, PF5ModalViewMixin):
+    """Manage columns modal for the Subscriptions page."""
 
-    ITEMS_LOCATOR = "//div[@id='subscriptionTableTooltip']//li/span"
-    CHECKBOX_LOCATOR = "//div[@id='subscriptionTableTooltip']//li/span[.='{}']/preceding::input[1]"
-
-    @property
-    def is_open(self):
-        return 'tooltip-open' in self.browser.classes(self)
-
-    def open(self):
-        if not self.is_open:
-            self.click()
-
-    def close(self):
-        if self.is_open:
-            self.click()
-
-    def checkboxes(self):
-        labels = [line.text for line in self.browser.elements(self.ITEMS_LOCATOR)]
-        return {
-            label: Checkbox(self, locator=self.CHECKBOX_LOCATOR.format(label)) for label in labels
-        }
-
-    def read(self):
-        """Read values of checkboxes"""
-        self.open()
-        values = {name: checkbox.read() for name, checkbox in self.checkboxes.items()}
-        self.close()
-        return values
-
-    def fill(self, values):
-        """Check or uncheck one of the checkboxes"""
-        self.open()
-        checkboxes = self.checkboxes()
-        for name, value in values.items():
-            checkboxes[name].fill(value)
-        self.close()
+    ROOT = './/div[@data-ouia-component-id="manage-columns-modal"]'
+    confirm_dialog = PF5OUIAButton('save-columns-button')
+    cancel_dialog = PF5OUIAButton('cancel-columns-button')
 
 
 class SubscriptionListView(BaseLoggedInView, SearchableViewMixinPF4):
     """List of all subscriptions."""
 
     table = SatSubscriptionsViewTable(
-        locator='//div[@id="subscriptions-table"]//table',
+        locator='//table[@data-ouia-component-id="subscriptions-table"]',
         column_widgets={
             'Select all rows': Checkbox(locator=".//input[@type='checkbox']"),
             'Name': Text('./a'),
         },
     )
 
-    add_button = Button(href='subscriptions/add')
-    manage_manifest_button = Button('Manage Manifest')
-    import_manifest_button = Button('Import a Manifest')
-    add_subscriptions_button = Button('Add subscriptions')
-    export_csv_button = Button('Export CSV')
-    delete_button = Button('Delete')
+    add_subscription_button = PF5OUIAButton('add-subscriptions-button-tooltip')
+    actions_kebab_toggle = GenericLocatorWidget(
+        './/button[@aria-label="Actions" and contains(@class,"pf-v5-c-menu-toggle")]'
+    )
+    manage_manifest_item = GenericLocatorWidget(
+        '//li[@data-ouia-component-id="manage-manifest-dropdown-item"]//button'
+    )
+    delete_item = GenericLocatorWidget(
+        '//li[@data-ouia-component-id="delete-dropdown-item"]//button[not(@disabled)]'
+    )
+    import_manifest_button = PF5OUIAButton('empty-state-action-button')
+
+    manage_columns_button = GenericLocatorWidget('.//button[@id="btn-select-columns"]')
     progressbar = ProgressBar('//div[contains(@class,"progress-bar-striped")]')
     confirm_deletion = DeleteSubscriptionConfirmationDialog()
-    columns_filter_checkboxes = SubscriptionColumnsFilter(
-        ".//form[div[contains(@class, 'filter')]]/div/i"
-    )
+    blank_page = Text("//div[contains(@class, 'pf-v5-c-empty-state')]")
+    displayed_table_headers = '//table[@data-ouia-component-id="subscriptions-table"]//thead/tr/th'
 
     @property
     def is_displayed(self):
-        return (
-            self.browser.wait_for_element('div#subscriptions-table', timeout=10, exception=False)
-            is not None
-        )
+        return self.table.is_displayed or self.blank_page.is_displayed
 
     def is_searchable(self):
         """Customized is_searchable"""
-        # The search box is always displayed, but in case of no manifest subscription the
-        # welcome message is always displayed and there is no table element.
-        if self.welcome_message.is_displayed:
+        if self.blank_page.is_displayed:
             return False
         return super().is_searchable()
+
+    def search(self, query):
+        """Search for subscriptions and wait for AJAX results before reading.
+
+        The subscriptions table stays in the DOM while search runs, so the
+        generic mixin wait (table presence) returns too early and can read an
+        empty table.
+        """
+        if not self.is_searchable():
+            return None
+        self.searchbox.search(query)
+        self.browser.plugin.ensure_page_safe(timeout=60)
+        # Wait longer for search to complete
+        wait_for(
+            lambda: self.table.search_settled,
+            timeout=30,
+            delay=2,
+            handle_exception=True,
+            logger=self.logger,
+        )
+        if not self.table.has_rows:
+            return []
+        return self.table.read()
+
+    @property
+    def displayed_table_header_names(self):
+        """Return names of visible headers, bypassing Table's cached headers."""
+        return [
+            header.text.strip()
+            for header in self.browser.elements(self.displayed_table_headers)
+            if header.is_displayed() and header.text.strip()
+        ]
 
 
 class ManageManifestView(BaseLoggedInView, PF5ModalViewMixin):
     ROOT = '//div[@id="manageManifestModal"]'
-    close_button = Button('Close')
+    close_button = PF5OUIAButton('manage-manifest-close-button')
 
     @View.nested
     class manifest(SatTab):
@@ -175,10 +190,9 @@ class ManageManifestView(BaseLoggedInView, PF5ModalViewMixin):
         expire_date = Text(
             '//div[@id="manifest-history-tabs-pane-1"]/div/hr//following-sibling::div[2]/div[2]'
         )
-        red_hat_cdn_url = TextInput(id='cdnUrl')
         manifest_file = FileInput(id='usmaFile')
-        refresh_button = Button('Refresh')
-        delete_button = Button('Delete')
+        refresh_button = PF5OUIAButton('refresh-manifest-button-tooltip')
+        delete_button = PF5OUIAButton('delete-manifest-button-tooltip')
 
     @View.nested
     class manifest_history(SatTab):
@@ -192,8 +206,8 @@ class ManageManifestView(BaseLoggedInView, PF5ModalViewMixin):
 class DeleteManifestConfirmationView(BaseLoggedInView, PF5ModalViewMixin):
     ROOT = '//div[@id="deleteManifestModal"]'
     message = Text('.//div[contains(@class, "pf-v5-c-modal-box__body")]')
-    delete_button = Button('Delete')
-    cancel_button = Button('Cancel')
+    delete_button = PF5OUIAButton('delete-manifest-confirm-button')
+    cancel_button = PF5OUIAButton('delete-manifest-cancel-button')
 
 
 class AddSubscriptionView(BaseLoggedInView):
@@ -205,12 +219,12 @@ class AddSubscriptionView(BaseLoggedInView):
             'Quantity to Allocate': TextInput(locator='.//input'),
         },
     )
-    submit_button = Button('Submit')
-    cancel_button = Button('Cancel')
+    submit_button = PF5OUIAButton('upstream-subscriptions-submit-button')
+    cancel_button = PF5OUIAButton('upstream-subscriptions-cancel-button')
 
     @property
     def is_displayed(self):
-        return self.browser.wait_for_element(self.table, visible=True, exception=False) is not None
+        return self.table.is_displayed
 
 
 class SubscriptionDetailsView(BaseLoggedInView):
@@ -237,7 +251,4 @@ class SubscriptionDetailsView(BaseLoggedInView):
 
     @property
     def is_displayed(self):
-        return (
-            self.browser.wait_for_element(self.breadcrumb, visible=True, exception=False)
-            is not None
-        )
+        return self.breadcrumb.is_displayed

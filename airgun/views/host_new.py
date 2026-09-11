@@ -2,6 +2,7 @@ import time
 
 from selenium.common.exceptions import NoSuchElementException
 from selenium.webdriver.common.by import By
+from wait_for import wait_for
 from widgetastic.utils import ParametrizedLocator
 from widgetastic.widget import (
     Checkbox,
@@ -16,7 +17,6 @@ from widgetastic.xpath import quote
 from widgetastic_patternfly4 import (
     Button,
     Dropdown,
-    DualListSelector,
     Pagination as PF4Pagination,
     Select,
 )
@@ -29,14 +29,14 @@ from widgetastic_patternfly5 import (
     Button as PF5Button,
     CompactPagination as PF5Pagination,
     Dropdown as PF5Dropdown,
-    ExpandableTable as PF5ExpandableTable,
+    DualListSelector as PF5DualListSelector,
     Menu as PF5Menu,
     Modal as PF5Modal,
     Tab as PF5Tab,
 )
 from widgetastic_patternfly5.ouia import (
     Alert as PF5OUIAAlert,
-    BreadCrumb,
+    BreadCrumb as PF5OUIABreadCrumb,
     Button as PF5OUIAButton,
     Dropdown as PF5OUIADropdown,
     ExpandableTable as PF5OUIAExpandableTable,
@@ -267,11 +267,57 @@ class HostsView(BaseLoggedInView, SearchableViewMixinPF4):
 
     @property
     def is_displayed(self):
-        return self.title.is_displayed
+        return self.browser.wait_for_element(self.title, exception=False) is not None
+
+
+class BreadcrumbSwitcher(Widget):
+    """Breadcrumb switcher widget for switching between hosts."""
+
+    ROOT = './/div[contains(@class, "pf4-breadcrumb-switcher")]'
+
+    # Toggle button to open/close the menu
+    toggle_button = PF5OUIAButton(component_id='breadcrumb-button')
+
+    # Search input inside the menu
+    search_input = TextInput(locator='.//input[@aria-label="Filter breadcrumb items"]')
+
+    # Menu container
+    menu = PF5Menu(locator='.//div[@data-ouia-component-id="breadcrumb-menu"]')
+
+    # Locator template for menu items
+    MENU_ITEM_LOCATOR = './/a[contains(@href, "/new/hosts/{hostname}")]'
+
+    def select_host(self, hostname):
+        """Select a host from the breadcrumb switcher.
+
+        Args:
+            hostname: The hostname to select
+        """
+        # Open the menu by clicking the toggle button
+        self.toggle_button.click()
+
+        # Wait for menu to be displayed
+        wait_for(lambda: self.search_input.is_displayed, timeout=5)
+
+        # Use search to filter the host list
+        self.search_input.fill(hostname)
+
+        # Wait for search to filter the results
+        time.sleep(1)
+
+        # Click on the menu item for the desired host
+        menu_item_locator = self.MENU_ITEM_LOCATOR.format(hostname=hostname)
+        menu_item = self.browser.element(menu_item_locator)
+        self.browser.click(menu_item)
+
+        # Wait for page to update after navigation
+        time.sleep(3)
 
 
 class NewHostDetailsView(BaseLoggedInView):
-    breadcrumb = BreadCrumb('breadcrumbs-list')
+    breadcrumb = PF5OUIABreadCrumb('breadcrumbs-list')
+    # Breadcrumb switcher for switching between hosts
+    breadcrumb_switcher = BreadcrumbSwitcher()
 
     @property
     def is_displayed(self):
@@ -927,9 +973,8 @@ class NewHostDetailsView(BaseLoggedInView):
         cve_menu_toggle = PF5Button(".//button[contains(@class, 'pf-v5-c-menu-toggle')]")
         no_cves_found_message = Text('.//h5[contains(@class, "pf-v5-c-empty-state__title-text")]')
 
-        vulnerabilities_table = PF5ExpandableTable(
-            # component_id='OUIA-Generated-Table-2',
-            locator='.//table[contains(@class, "pf-v5-c-table")]',
+        vulnerabilities_table = PF5OUIAExpandableTable(
+            component_id='cves-table',
             column_widgets={
                 0: PF5Button(locator='.//button[@aria-label="Details"]'),
                 'CVE ID': Text('.//td[contains(@data-label, "CVE ID")]'),
@@ -1076,13 +1121,105 @@ class ManageHostStatusesView(View):
 class EditAnsibleRolesView(View):
     """Edit Ansible Roles Modal"""
 
-    addAnsibleRole = DualListSelector('//div[@class = "pf-v5-c-dual-list-selector"]')
+    addAnsibleRole = PF5DualListSelector('//div[@class = "pf-v5-c-dual-list-selector"]')
     confirm = PF5Button(locator='.//button[@aria-label="submit ansible roles"]')
-    hostAssignedAnsibleRoles = Text(
-        './/button[@class="pf-v5-c-dual-list-selector__item"]/span[1]//span[2]'
-    )
+    hostAssignedAnsibleRoles = Text('.//span[contains(@class, "dual-list-selector__item-text")]')
     selectRoles = PF5Button(locator='.//button[@aria-label="Add selected"]')
     unselectRoles = PF5Button(locator='.//button[@aria-label="Remove selected"]')
+    CHOSEN_ITEMS = (
+        ".//div[contains(@class, 'pf-m-chosen')]"
+        "//div[contains(@class, 'dual-list-selector__list-item-row')]"
+    )
+    AVAILABLE_ITEMS = (
+        ".//div[contains(@class, 'pf-m-available')]"
+        "//div[contains(@class, 'dual-list-selector__list-item-row')]"
+    )
+    ROLE_NAME = './/span[contains(@class, "dual-list-selector__item-text")]'
+
+    @property
+    def is_displayed(self):
+        return self.addAnsibleRole.is_displayed
+
+    def role_name_from_item(self, item):
+        try:
+            return self.browser.text(self.browser.element(self.ROLE_NAME, parent=item))
+        except NoSuchElementException:
+            return self.browser.text(item).strip()
+
+    def items_by_role_name(self, chosen=False):
+        items_locator = self.CHOSEN_ITEMS if chosen else self.AVAILABLE_ITEMS
+        items_by_name = {}
+        for item in self.browser.elements(items_locator, parent=self.addAnsibleRole):
+            role_name = self.role_name_from_item(item)
+            if role_name:
+                items_by_name[role_name] = item
+        return items_by_name
+
+    def select_roles(self, roles, chosen=False):
+        items_by_name = self.items_by_role_name(chosen=chosen)
+        pane = 'chosen' if chosen else 'available'
+        for role in roles:
+            item = items_by_name.get(role)
+            if not item:
+                raise ValueError(f'Role {role!r} not found in {pane} list')
+            self.browser.click(item)
+
+    def select_and_move_roles(self, roles, from_chosen=False):
+        self.select_roles(roles, chosen=from_chosen)
+        if from_chosen:
+            self.addAnsibleRole.move_selected_items_left()
+        else:
+            self.addAnsibleRole.move_selected_items_right()
+
+    def assigned_role_names(self):
+        return list(self.items_by_role_name(chosen=True).keys())
+
+    def roles_from_values(self, values):
+        if isinstance(values, dict):
+            roles = values.get('assigned') or values.get('resources')
+            if roles is None:
+                roles = list(values.values())
+        elif isinstance(values, (list, tuple)):
+            roles = values
+        elif values:
+            roles = [values]
+        else:
+            roles = ()
+        return [role for role in roles if role]
+
+    def fill(self, values):
+        """Assign ansible roles by moving them from available to chosen list."""
+        wait_for(lambda: self.addAnsibleRole.is_displayed, timeout=30, handle_exception=True)
+        roles = self.roles_from_values(values)
+        if roles:
+            self.select_and_move_roles(roles, from_chosen=False)
+        return True
+
+    def unassign(self, values):
+        """Remove ansible roles from the chosen list."""
+        wait_for(lambda: self.addAnsibleRole.is_displayed, timeout=30, handle_exception=True)
+        roles = self.roles_from_values(values)
+        if roles:
+            self.select_and_move_roles(roles, from_chosen=True)
+        return True
+
+    def read_assigned_values(self, values=None):
+        """Return assigned ansible role names, optionally filtered by values."""
+        wait_for(lambda: self.addAnsibleRole.is_displayed, timeout=30, handle_exception=True)
+        assigned = self.assigned_role_names()
+        if values is None:
+            return assigned
+        if isinstance(values, dict):
+            filter_values = values.values()
+        elif isinstance(values, str):
+            filter_values = [values]
+        else:
+            filter_values = values
+        return [role for role in assigned if role in filter_values]
+
+    def read_assigned_count(self):
+        wait_for(lambda: self.addAnsibleRole.is_displayed, timeout=30, handle_exception=True)
+        return len(self.assigned_role_names())
 
 
 class ModuleStreamDialog(Pf5ConfirmationDialog):

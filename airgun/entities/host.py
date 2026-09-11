@@ -47,7 +47,7 @@ class HostEntity(BaseEntity):
         view = self.navigate_to(self, 'New')
         wait_for(lambda: view.fill(values), timeout=60)
         self.browser.click(view.submit, ignore_ajax=True)
-        self.browser.plugin.ensure_page_safe(timeout='800s')
+        self.browser.plugin.ensure_page_safe(timeout=800)
         host_view = NewHostDetailsView(self.browser)
         host_view.wait_displayed()
         host_view.flash.assert_no_error()
@@ -102,7 +102,7 @@ class HostEntity(BaseEntity):
     def read_filled_searchbox(self):
         """Read filled searchbox"""
         view = self.navigate_to(self, 'All')
-        self.browser.plugin.ensure_page_safe(timeout='5s')
+        self.browser.plugin.ensure_page_safe(timeout=5)
         view.wait_displayed()
         return view.searchbox.read()
 
@@ -153,7 +153,7 @@ class HostEntity(BaseEntity):
         """Delete host from the system"""
         view = self.navigate_to(self, 'All')
         view.search(entity_name)
-        view.table.row(name=entity_name)[6].widget.item_select('Delete')
+        view.get_row_kebab(0).item_select('Delete')
         self.browser.handle_alert()
         self.browser.refresh()
         # Workaround for SAT-38950: Flash message may not appear properly
@@ -282,11 +282,11 @@ class HostEntity(BaseEntity):
         if run_job_invocation:
             view.run_job_invocation.click()
             view.wait_displayed()
-            self.browser.plugin.ensure_page_safe(timeout='5s')
+            self.browser.plugin.ensure_page_safe(timeout=5)
         elif update_hosts_manually:
             view.update_hosts_manually.click()
             view.wait_displayed()
-            self.browser.plugin.ensure_page_safe(timeout='5s')
+            self.browser.plugin.ensure_page_safe(timeout=5)
 
     def change_content_source_get_script(self, entities_list, content_source, lce, content_view):
         """
@@ -547,7 +547,7 @@ class EditHost(NavigateStep):
     def step(self, *args, **kwargs):
         entity_name = kwargs.get('entity_name')
         self.parent.search(entity_name)
-        self.parent.table.row(name=entity_name)[6].widget.item_select('Edit')
+        self.parent.get_row_kebab(0).item_select('Edit')
         self.view.wait_displayed()
 
 

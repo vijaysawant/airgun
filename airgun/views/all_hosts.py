@@ -35,7 +35,7 @@ from airgun.views.common import (
     WizardStepView,
 )
 from airgun.views.host_new import ManageColumnsView, PF5CheckboxTreeView
-from airgun.widgets import ItemsList, SearchInput
+from airgun.widgets import ItemsList, PF5NavSearchMenu, SearchInput
 
 
 class MenuToggleDropdownInTable(PF5Dropdown):
@@ -106,6 +106,9 @@ class AllHostsTableView(BaseLoggedInView, SearchableViewMixinPF4):
         locator='//li[contains(@class, "pf-v5-c-menu__list-item")]//button[span/span[text()="Change associations"]]/following-sibling::div[contains(@class, "pf-v5-c-menu")]'
     )
 
+    # Additional action buttons
+    schedule_a_job = PF5OUIADropdown('schedule-a-job-dropdown')
+
     table_loading = Text('//h5[normalize-space(.)="Loading"]')
     no_results = Text('//h5[normalize-space(.)="No Results"]')
     manage_columns = PF5Button('Manage columns')
@@ -113,11 +116,32 @@ class AllHostsTableView(BaseLoggedInView, SearchableViewMixinPF4):
         component_id='hosts-index-table',
         column_widgets={
             0: Checkbox(locator='.//input[@type="checkbox"]'),
-            'Name': Text('./a'),
-            2: MenuToggleDropdownInTable(),
+            'Name': Text(
+                './/a[contains(@href, "/new/hosts/") and not(contains(@href, "Red Hat Lightspeed"))]'
+            ),
         },
     )
+    autocomplete_menu = PF5NavSearchMenu(component_id='search-autocomplete-menu')
     alert_message = Text('.//div[contains(@class, "pf-v5-c-alert")]')
+
+    def get_row_kebab(self, row_index):
+        """Get kebab menu widget for a specific row.
+
+        The kebab menu is always in the last column, but its position
+        varies based on which columns are visible via 'Manage columns'.
+
+        Args:
+            row_index: Index of the row in the table
+
+        Returns:
+            MenuToggleDropdownInTable widget for the specified row
+        """
+        row = self.table[row_index]
+        # Create a widget that finds the kebab in the last td of the row
+        # Using a custom locator that always targets the last column
+        return MenuToggleDropdownInTable(
+            parent=row, locator='.//td[last()]//button[contains(@class, "pf-v5-c-menu-toggle")]/..'
+        )
 
     # Host status icon and popover widgets
     status_icon = Text('.//svg[contains(@style, "fill:")]')

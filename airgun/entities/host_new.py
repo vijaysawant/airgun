@@ -3,18 +3,19 @@ import time
 from navmazing import NavigateToSibling
 from wait_for import wait_for
 
+from airgun.entities.all_hosts import AllHostsEntity
 from airgun.entities.host import HostEntity
 from airgun.navigation import NavigateStepWithWait as NavigateStep, navigator
+from airgun.views.all_hosts import AllHostsTableView
 from airgun.views.cloud_insights import RemediateSummary
 from airgun.views.fact import HostFactView
-from airgun.views.host import HostsView as LegacyHostsView
+from airgun.views.host import HostsJobInvocationStatusView, HostsView as LegacyHostsView
 from airgun.views.host_new import (
     AllAssignedRolesView,
     ContainerfileInstallCommandView,
     EditAnsibleRolesView,
     EditSystemPurposeView,
     EnableTracerView,
-    HostsView,
     InstallPackagesView,
     ManageHostCollectionModal,
     ManageHostStatusesView,
@@ -38,8 +39,9 @@ def navigate_to_edit_view(func):
         view.overview.details.edit.click()
         self.browser.switch_to_window(self.browser.window_handles[1])
         host_group_view = HostGroupEditView(self.browser)
+        host_group_view.wait_displayed()
         func(self, entity_name, role_name)
-        host_group_view.ansible_roles.submit.click()
+        host_group_view.submit.click()
         self.browser.switch_to_window(self.browser.window_handles[0])
         self.browser.close_window(self.browser.window_handles[1])
 
@@ -54,11 +56,28 @@ class NewHostEntity(HostEntity):
         view = self.navigate_to(self, 'New')
         view.fill(values)
         self.browser.click(view.submit, ignore_ajax=True)
-        self.browser.plugin.ensure_page_safe(timeout='600s')
+        self.browser.plugin.ensure_page_safe(timeout=600)
         host_view = NewHostDetailsView(self.browser)
         host_view.wait_displayed()
         host_view.flash.assert_no_error()
         host_view.flash.dismiss()
+
+    def search_autocomplete(self, value):
+        """Search the All Hosts page and return autocomplete suggestions or error messages."""
+        view = self.navigate_to(self, 'NewUIAll')
+        view.searchbox.clear()
+        view.searchbox.fill(value)
+        results = (
+            wait_for(
+                view.autocomplete_menu.read,
+                timeout=5,
+                delay=0.5,
+                handle_exception=True,
+                silent_failure=True,
+            )[0]
+            or []
+        )
+        return results
 
     def get_details(self, entity_name, widget_names=None):
         """Read host values from Host Details page, optionally only the widgets in widget_names will be read."""
@@ -103,12 +122,10 @@ class NewHostEntity(HostEntity):
             role_name: Name of the ansible role
         """
         host_group_view = HostGroupEditView(self.browser)
-        host_group_view.ansible_roles.more_item.click()
-        host_group_view.ansible_roles.select_pages.click()
-        role_list = self.browser.elements(host_group_view.ansible_roles.available_role, parent=self)
-        for single_role in role_list[1:]:
-            if single_role.text.split('. ')[1] == role_name:
-                single_role.click()
+        host_group_view.ansible_roles.click()
+        roles_view = host_group_view.ansible_roles.resources
+        wait_for(lambda: roles_view.addAnsibleRole.is_displayed, timeout=30)
+        roles_view.fill([role_name])
 
     @navigate_to_edit_view
     def remove_hostgroup_role(self, entity_name, role_name):
@@ -119,29 +136,28 @@ class NewHostEntity(HostEntity):
             role_name: Name of the ansible role
         """
         host_group_view = HostGroupEditView(self.browser)
-        role_list = self.browser.elements(host_group_view.ansible_roles.assigned_role, parent=self)
-        for single_role in role_list[1:]:
-            if single_role.text.split('. ')[1] == role_name:
-                single_role.click()
+        host_group_view.ansible_roles.click()
+        roles_view = host_group_view.ansible_roles.resources
+        wait_for(lambda: roles_view.addAnsibleRole.is_displayed, timeout=30)
+        roles_view.unassign([role_name])
 
     @navigate_to_edit_view
     def assign_all_role_to_hostgroup(self, entity_name, role_name=None):
         """Assign all Ansible roles from the host group"""
         host_group_view = HostGroupEditView(self.browser)
-        host_group_view.ansible_roles.more_item.click()
-        host_group_view.ansible_roles.select_pages.click()
-        role_list = self.browser.elements(host_group_view.ansible_roles.available_role, parent=self)
-        for single_role in role_list:
-            single_role.click()
+        host_group_view.ansible_roles.click()
+        roles_view = host_group_view.ansible_roles.resources
+        wait_for(lambda: roles_view.addAnsibleRole.is_displayed, timeout=30)
+        roles_view.addAnsibleRole.move_all_items_right()
 
     @navigate_to_edit_view
     def remove_all_role_from_hostgroup(self, entity_name, role_name=None):
         """Remove all Ansible roles from the host group"""
         host_group_view = HostGroupEditView(self.browser)
         host_group_view.ansible_roles.click()
-        role_list = self.browser.elements(host_group_view.ansible_roles.assigned_role, parent=self)
-        for single_role in role_list:
-            single_role.click()
+        roles_view = host_group_view.ansible_roles.resources
+        wait_for(lambda: roles_view.addAnsibleRole.is_displayed, timeout=30)
+        roles_view.addAnsibleRole.move_all_items_left()
 
     def get_host_statuses(self, entity_name):
         """Read host statuses from Host Details page
@@ -351,6 +367,57 @@ class NewHostEntity(HostEntity):
         view.fill(values)
         view.submit.click()
 
+    def schedule_remote_job(self, entities_list, values, timeout=60, wait_for_results=True):
+        """Apply Schedule Remote Job action to the hosts names in entities_list using PF5 UI.
+
+        For multiple hosts, uses AllHostsEntity helper to select checkboxes, then clicks
+        "Schedule a job" button which opens the wizard with hosts pre-selected.
+
+        :param entities_list: The host names to apply the remote job.
+        :param values: the values to fill The Job invocation view.
+        :param timeout: The time to wait for the job to finish.
+        :param wait_for_results: Whether to wait for the job to finish execution.
+
+        :returns: The job invocation status view values
+        """
+        if len(entities_list) == 1:
+            entity_name = entities_list[0]
+            details_view = self.navigate_to(self, 'NewDetails', entity_name=entity_name)
+            self.browser.plugin.ensure_page_safe()
+            details_view.wait_displayed()
+            self.browser.wait_for_element(details_view.schedule_job, exception=False)
+            details_view.schedule_job.fill('Schedule a job')
+            view = JobInvocationCreateView(self.browser)
+            self.browser.plugin.ensure_page_safe()
+        else:
+            hosts_view = AllHostsEntity.all_hosts_navigate_and_select_hosts_helper(
+                self, host_names=entities_list
+            )
+            schedule_button_locator = ".//button[contains(., 'Schedule a job') or @data-ouia-component-id='schedule-a-job-dropdown']"
+            wait_for(
+                lambda: hosts_view.browser.element(schedule_button_locator, check_visibility=True),
+                timeout=10,
+                delay=0.5,
+                handle_exception=True,
+            )
+            schedule_button = hosts_view.browser.element(schedule_button_locator)
+            hosts_view.browser.click(schedule_button)
+            view = JobInvocationCreateView(self.browser)
+            self.browser.plugin.ensure_page_safe()
+            view.wait_displayed()
+
+        view.fill(values)
+        self.browser.plugin.ensure_page_safe()
+        view.submit.click()
+        view.flash.assert_no_error()
+        view.flash.dismiss()
+        status_view = HostsJobInvocationStatusView(self.browser)
+        self.browser.plugin.ensure_page_safe()
+        status_view.wait_displayed()
+        if wait_for_results:
+            status_view.wait_for_result(timeout=timeout)
+        return status_view.read()
+
     def run_job(self, entity_name):
         """Run a job on selected host"""
         view = self.navigate_to(self, 'NewDetails', entity_name=entity_name)
@@ -520,6 +587,9 @@ class NewHostEntity(HostEntity):
         param: search (string): search value to filter results.
         example: search="errata_id == {ERRATA_ID}"
         default: None; all available errata are returned and installed.
+
+        Raises:
+            ValueError: If a search was provided but returned no matching errata.
         """
         view = self.navigate_to(self, 'NewDetails', entity_name=entity_name)
         view.wait_displayed()
@@ -532,6 +602,8 @@ class NewHostEntity(HostEntity):
         # wait for filter to apply
         view.content.errata.wait_displayed()
         self.browser.plugin.ensure_page_safe()
+        if search is not None and not view.content.errata.table.is_displayed:
+            raise ValueError(f'No errata found matching search: {search}')
         view.content.errata.select_all.click()
         view.content.errata.apply.fill('Apply')
         view.flash.assert_no_error()
@@ -625,7 +697,7 @@ class NewHostEntity(HostEntity):
         view.ansible.roles.edit.click()
         wait_for(lambda: EditAnsibleRolesView(self.browser).addAnsibleRole.is_displayed, timeout=10)
         edit_view = EditAnsibleRolesView(self.browser)
-        edit_view.addAnsibleRole.select_and_move([role])
+        edit_view.fill([role])
         edit_view.confirm.click()
 
     def get_ansible_roles(self, entity_name):
@@ -974,6 +1046,50 @@ class NewHostEntity(HostEntity):
         wait_for(lambda: view.insights.recommendations_table.is_displayed, timeout=10)
         return view.insights.read()
 
+    def select_host_from_breadcrumb(self, hostname):
+        """Select a different host using the breadcrumb switcher.
+
+        This method uses the breadcrumb switcher to change hosts without full page navigation.
+        Useful for testing that tabs update correctly when switching hosts via breadcrumb.
+
+        Args:
+            hostname: Name of the host to switch to
+        """
+        view = NewHostDetailsView(self.browser)
+        view.wait_displayed()
+        self.browser.plugin.ensure_page_safe()
+
+        # Use the breadcrumb switcher to select the host
+        view.breadcrumb_switcher.select_host(hostname)
+
+        # Wait for the page to update after switching hosts
+        self.browser.plugin.ensure_page_safe()
+        wait_for(lambda: view.is_displayed, timeout=10)
+
+    def read_current_insights_tab(self):
+        """Read the Insights tab content without navigating to a different page.
+
+        This method reads the currently displayed Insights tab data.
+        It does NOT navigate to a host's details page, but instead reads whatever
+        is currently shown on the page. This is useful for verifying that the
+        tab content updated correctly after using breadcrumb switcher.
+
+        Returns:
+            dict: The insights tab data currently displayed on the page
+        """
+        view = NewHostDetailsView(self.browser)
+        view.wait_displayed()
+        self.browser.plugin.ensure_page_safe()
+
+        # Make sure we're on the Insights tab
+        if hasattr(view, 'insights') and not view.insights.is_displayed:
+            view.insights.select()
+            wait_for(lambda: view.insights.is_displayed, timeout=10)
+
+        # Read the insights data that's currently displayed
+        wait_for(lambda: view.insights.recommendations_table.is_displayed, timeout=10)
+        return view.insights.read()
+
     def get_recommendations(self, entity_name):
         view = self.navigate_to(self, 'NewDetails', entity_name=entity_name)
         view.iop_recommendations.select()
@@ -1184,7 +1300,7 @@ class NewHostEntity(HostEntity):
 class ShowAllHosts(NavigateStep):
     """Navigate to new UI All Hosts page"""
 
-    VIEW = HostsView
+    VIEW = AllHostsTableView
 
     def step(self, *args, **kwargs):
         self.view.menu.select('Hosts', 'All Hosts')
@@ -1205,6 +1321,7 @@ class ShowNewHostDetails(NavigateStep):
 
     def step(self, *args, **kwargs):
         entity_name = kwargs.get('entity_name')
+
         self.parent.search(entity_name)
         self.parent.table.row(name=entity_name)['Name'].widget.click()
 
